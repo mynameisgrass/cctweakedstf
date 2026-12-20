@@ -1,0 +1,70 @@
+-- Run on Smart Glasses with a Geo Scanner equipped
+local geo = peripheral.find("geo_scanner") or peripheral.find("geoScanner")
+assert(geo, "No Geo Scanner equipped on Smart Glasses!")
+
+local RADIUS = 12
+local TARGET = arg[1] or "diamond_ore" -- e.g. xray ancient_debris
+
+-- Optional: hook up your 0.8 Overlay Module if installed
+local overlay = smartglasses and smartglasses.modules["advancedperipherals:overlay"]
+
+local function dist(b)
+  return math.sqrt(b.x * b.x + b.y * b.y + b.z * b.z)
+end
+
+local function dirLabel(b)
+  local parts = {}
+  if b.f ~= 0 then parts[#parts + 1] = (b.f > 0 and "FWD " or "BACK ") .. math.abs(b.f) end
+  if b.r ~= 0 then parts[#parts + 1] = (b.r > 0 and "RIGHT " or "LEFT ") .. math.abs(b.r) end
+  if b.u ~= 0 then parts[#parts + 1] = (b.u > 0 and "UP " or "DOWN ") .. math.abs(b.u) end
+  return #parts > 0 and table.concat(parts, " | ") or "AT FEET"
+end
+
+local function findNearest()
+  local blocks, err = geo.scanBlocks(RADIUS)
+  if not blocks then
+    return nil, err
+  end
+
+  local matches = {}
+  for _, b in ipairs(blocks) do
+    if b.name:find(TARGET, 1, true) then
+      b.d = dist(b)
+      matches[#matches + 1] = b
+    end
+  end
+
+  table.sort(matches, function(a, b) return a.d < b.d end)
+  return matches
+end
+
+while true do
+  local matches, err = findNearest()
+  term.clear()
+  term.setCursorPos(1, 1)
+  print(("X-Ray Target: %s  (r=%d)"):format(TARGET, RADIUS))
+  print(("Fuel: %d / %d"):format(geo.getFuelLevel(), geo.getMaxFuelLevel()))
+  print("--------------------------------")
+
+  if not matches then
+    print("Scan failed: " .. tostring(err))
+  elseif #matches == 0 then
+    print("None found in radius.")
+  else
+    for i = 1, math.min(6, #matches) do
+      local b = matches[i]
+      print(("%d. [%.1fm] %s"):format(i, b.d, dirLabel(b)))
+    end
+    local best = matches[1]
+    print(("\nGO -> dx:%d dy:%d dz:%d"):format(best.x, best.y, best.z))
+
+    -- Print available overlay methods once so you can pipe best.x/y/z straight into a 3D box
+    if overlay and not _G._checkedOverlay then
+      _G._checkedOverlay = true
+      print("\nOverlay ready. Methods:")
+      for k, _ in pairs(overlay) do print(" - " .. k) end
+    end
+  end
+
+  sleep(2)
+end
