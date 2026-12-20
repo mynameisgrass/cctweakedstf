@@ -1,4 +1,4 @@
--- xray3d.lua — 3D Ore X-Ray for Smart Glasses (AP 0.8+)
+-- xray3d.lua — Fast 3D Ore X-Ray for Smart Glasses (AP 0.8+)
 -- Usage: xray3d [block_filter] [radius]
 -- Example: xray3d diamond_ore 10
 
@@ -12,7 +12,7 @@ local RADIUS = tonumber(arg[2]) or 10
 local MAX_BOXES = 12
 local COLOR = 0x00FFFF -- cyan
 local OPACITY = 0.55
-local REFRESH_SEC = 2
+local REFRESH_SEC = 0.25
 
 local boxes = {}
 
@@ -53,7 +53,7 @@ local function drawBox(wx, wy, wz)
   b.setSizeX(1)
   b.setSizeY(1)
   b.setSizeZ(1)
-  pcall(b.setDepthTest, false) -- render through walls
+  pcall(b.setDepthTest, false) -- visible through walls
   pcall(b.setColor, COLOR)
   pcall(b.setOpacity, OPACITY)
   b.setEnabled(true)
@@ -65,16 +65,9 @@ local function run()
     local px, py, pz = o.getEyePosition()
     local blocks, err = geo.scanBlocks(RADIUS)
 
-    clearBoxes()
-    term.clear()
-    term.setCursorPos(1, 1)
-    print(("X-Ray: %s (r=%d)"):format(TARGET, RADIUS))
-    print(("Fuel: %d / %d"):format(geo.getFuelLevel(), geo.getMaxFuelLevel()))
-    print("----------------------------")
+    if blocks then
+      clearBoxes()
 
-    if not blocks then
-      print("Scan error: " .. tostring(err))
-    else
       local matches = {}
       for _, blk in ipairs(blocks) do
         if blk.name:find(TARGET, 1, true) then
@@ -84,6 +77,12 @@ local function run()
       end
 
       table.sort(matches, function(a, b) return a.d < b.d end)
+
+      term.clear()
+      term.setCursorPos(1, 1)
+      print(("X-Ray: %s (r=%d)"):format(TARGET, RADIUS))
+      print(("Fuel: %d / %d"):format(geo.getFuelLevel(), geo.getMaxFuelLevel()))
+      print("----------------------------")
 
       if #matches == 0 then
         print("None found in radius.")
@@ -98,13 +97,16 @@ local function run()
         end
         print(("\nDrawing %d / %d matches"):format(count, #matches))
       end
+    elseif err then
+      term.setCursorPos(1, 12)
+      term.clearLine()
+      write("Wait: " .. tostring(err))
     end
 
     sleep(REFRESH_SEC)
   end
 end
 
--- Wrap in pcall so Ctrl+T cleans up floating boxes
 local ok, err = pcall(run)
 clearBoxes()
 if not ok and err ~= "Terminated" then
