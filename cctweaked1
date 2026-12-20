@@ -1,12 +1,31 @@
--- Run on Smart Glasses with a Geo Scanner equipped
+-- xray3d.lua — 3D Ore X-Ray for Smart Glasses (AP 0.8+)
+-- Usage: xray3d [block_filter] [radius]
+-- Example: xray3d diamond_ore 10
+
 local geo = peripheral.find("geo_scanner") or peripheral.find("geoScanner")
-assert(geo, "No Geo Scanner equipped on Smart Glasses!")
+local o = smartglasses and smartglasses.modules["advancedperipherals:overlay"]
+assert(geo, "No Geo Scanner equipped!")
+assert(o, "No Overlay Module installed!")
 
-local RADIUS = 12
-local TARGET = arg[1] or "diamond_ore" -- e.g. xray ancient_debris
+local TARGET = arg[1] or "diamond_ore"
+local RADIUS = tonumber(arg[2]) or 10
+local MAX_BOXES = 12
+local COLOR = 0x00FFFF -- cyan
+local OPACITY = 0.55
+local REFRESH_SEC = 2
 
--- Optional: hook up your 0.8 Overlay Module if installed
-local overlay = smartglasses and smartglasses.modules["advancedperipherals:overlay"]
+local boxes = {}
+
+if not o.isAutoUpdating() then
+  o.setAutoUpdate(true)
+end
+
+local function clearBoxes()
+  for _, b in ipairs(boxes) do
+    pcall(o.removeObject, b.getId())
+  end
+  boxes = {}
+end
 
 local function dist(b)
   return math.sqrt(b.x * b.x + b.y * b.y + b.z * b.z)
@@ -14,57 +33,80 @@ end
 
 local function dirLabel(b)
   local parts = {}
-  if b.f ~= 0 then parts[#parts + 1] = (b.f > 0 and "FWD " or "BACK ") .. math.abs(b.f) end
-  if b.r ~= 0 then parts[#parts + 1] = (b.r > 0 and "RIGHT " or "LEFT ") .. math.abs(b.r) end
-  if b.u ~= 0 then parts[#parts + 1] = (b.u > 0 and "UP " or "DOWN ") .. math.abs(b.u) end
+  if b.f and b.f ~= 0 then
+    parts[#parts + 1] = (b.f > 0 and "FWD " or "BACK ") .. math.abs(b.f)
+  end
+  if b.r and b.r ~= 0 then
+    parts[#parts + 1] = (b.r > 0 and "RIGHT " or "LEFT ") .. math.abs(b.r)
+  end
+  if b.u and b.u ~= 0 then
+    parts[#parts + 1] = (b.u > 0 and "UP " or "DOWN ") .. math.abs(b.u)
+  end
   return #parts > 0 and table.concat(parts, " | ") or "AT FEET"
 end
 
-local function findNearest()
-  local blocks, err = geo.scanBlocks(RADIUS)
-  if not blocks then
-    return nil, err
-  end
-
-  local matches = {}
-  for _, b in ipairs(blocks) do
-    if b.name:find(TARGET, 1, true) then
-      b.d = dist(b)
-      matches[#matches + 1] = b
-    end
-  end
-
-  table.sort(matches, function(a, b) return a.d < b.d end)
-  return matches
+local function drawBox(wx, wy, wz)
+  local b = o.createBox()
+  b.setX(wx)
+  b.setY(wy)
+  b.setZ(wz)
+  b.setSizeX(1)
+  b.setSizeY(1)
+  b.setSizeZ(1)
+  pcall(b.setDepthTest, false) -- render through walls
+  pcall(b.setColor, COLOR)
+  pcall(b.setOpacity, OPACITY)
+  b.setEnabled(true)
+  boxes[#boxes + 1] = b
 end
 
-while true do
-  local matches, err = findNearest()
-  term.clear()
-  term.setCursorPos(1, 1)
-  print(("X-Ray Target: %s  (r=%d)"):format(TARGET, RADIUS))
-  print(("Fuel: %d / %d"):format(geo.getFuelLevel(), geo.getMaxFuelLevel()))
-  print("--------------------------------")
+local function run()
+  while true do
+    local px, py, pz = o.getEyePosition()
+    local blocks, err = geo.scanBlocks(RADIUS)
 
-  if not matches then
-    print("Scan failed: " .. tostring(err))
-  elseif #matches == 0 then
-    print("None found in radius.")
-  else
-    for i = 1, math.min(6, #matches) do
-      local b = matches[i]
-      print(("%d. [%.1fm] %s"):format(i, b.d, dirLabel(b)))
-    end
-    local best = matches[1]
-    print(("\nGO -> dx:%d dy:%d dz:%d"):format(best.x, best.y, best.z))
+    clearBoxes()
+    term.clear()
+    term.setCursorPos(1, 1)
+    print(("X-Ray: %s (r=%d)"):format(TARGET, RADIUS))
+    print(("Fuel: %d / %d"):format(geo.getFuelLevel(), geo.getMaxFuelLevel()))
+    print("----------------------------")
 
-    -- Print available overlay methods once so you can pipe best.x/y/z straight into a 3D box
-    if overlay and not _G._checkedOverlay then
-      _G._checkedOverlay = true
-      print("\nOverlay ready. Methods:")
-      for k, _ in pairs(overlay) do print(" - " .. k) end
+    if not blocks then
+      print("Scan error: " .. tostring(err))
+    else
+      local matches = {}
+      for _, blk in ipairs(blocks) do
+        if blk.name:find(TARGET, 1, true) then
+          blk.d = dist(blk)
+          matches[#matches + 1] = blk
+        end
+      end
+
+      table.sort(matches, function(a, b) return a.d < b.d end)
+
+      if #matches == 0 then
+        print("None found in radius.")
+      else
+        local count = math.min(MAX_BOXES, #matches)
+        for i = 1, count do
+          local blk = matches[i]
+          drawBox(math.floor(px) + blk.x, math.floor(py) + blk.y, math.floor(pz) + blk.z)
+          if i <= 6 then
+            print(("%d. [%.1fm] %s"):format(i, blk.d, dirLabel(blk)))
+          end
+        end
+        print(("\nDrawing %d / %d matches"):format(count, #matches))
+      end
     end
+
+    sleep(REFRESH_SEC)
   end
+end
 
-  sleep(2)
+-- Wrap in pcall so Ctrl+T cleans up floating boxes
+local ok, err = pcall(run)
+clearBoxes()
+if not ok and err ~= "Terminated" then
+  error(err, 0)
 end
