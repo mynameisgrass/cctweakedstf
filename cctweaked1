@@ -1,9 +1,9 @@
--- automine.lua — 5-Hand Smart Chestplate Auto-Miner & Tunneler
+-- automine.lua — 4 Ore-Mining Hands + 1 Auto Mob-Killer Hand (AP 0.8+)
 -- Usage:
---   automine [ore_filter] [tunnel_dir: n|s|e|w]
+--   automine [ore_filter] [mine_reach]
 -- Examples:
---   automine diamond_ore        (all 5 hands swarm ores within 10 blocks)
---   automine diamond_ore n      (hands 1-4 mine ores, hand 5 tunnels North)
+--   automine diamond_ore
+--   automine diamond_ore 6
 
 local geo = peripheral.find("geo_scanner") or peripheral.find("geoScanner")
 local ov = smartglasses and smartglasses.modules["advancedperipherals:overlay"]
@@ -11,32 +11,40 @@ assert(geo, "No Geo Scanner equipped!")
 assert(smartglasses, "Smart Glasses API missing!")
 
 local okChest, handCount = smartglasses.pingSmartChest()
-assert(okChest and handCount and handCount > 0, "Smart Chestplate not equipped!")
+assert(okChest and handCount and handCount >= 2, "Need Smart Chestplate with at least 2 hands!")
 
 local TARGET = arg[1] or "diamond_ore"
-local DIR = arg[2] and arg[2]:lower() or nil
-local PICK = "minecraft:netherite_pickaxe" -- change if using diamond/iron pickaxe
-local MAX_REACH = 9.5                      -- stay safely under the 10-block clamp
+local MINE_REACH = tonumber(arg[2]) or 5.5
 local SCAN_RADIUS = 10
+local PICK = "minecraft:netherite_pickaxe"
+local SWORD = "minecraft:netherite_sword"
+local KILLER_ID = handCount -- Hand 5 (last hand) is the mob killer
 
-local DIRS = {
-  n = { 0, 0, -1 },
-  s = { 0, 0, 1 },
-  e = { 1, 0, 0 },
-  w = { -1, 0, 0 },
-}
-
+-- 1. Equip pickaxes into Hands 1..4 and sword into Hand 5
 local hands = {}
+print(("Equipping %d Smart Hands..."):format(handCount))
 for i = 1, handCount do
   local h = smartglasses.wrapSmartHand(i)
   hands[i] = h
+  local wanted = (i == KILLER_ID) and SWORD or PICK
+  local role = (i == KILLER_ID) and "KILLER" or "MINER"
+
   if not h.getItem() then
-    pcall(h.importItem, { name = PICK })
+    local imported, err = h.importItem({ name = wanted })
+    if imported and imported > 0 then
+      print(("  H%d [%s]: equipped %s"):format(i, role, wanted))
+    else
+      print(("  H%d [%s]: FAILED (%s)"):format(i, role, tostring(err or imported)))
+    end
+  else
+    print(("  H%d [%s]: holding %s"):format(i, role, tostring(h.getItem().name)))
   end
 end
+sleep(1.5)
 
 local boxes = {}
 local queue = {}
+local status = "Waiting for ore in reach..."
 local running = true
 
 local function clearBoxes()
@@ -53,8 +61,8 @@ local function drawBox(wx, wy, wz, color)
   b.setX(wx); b.setY(wy); b.setZ(wz)
   b.setSizeX(1); b.setSizeY(1); b.setSizeZ(1)
   pcall(b.setDepthTest, false)
-  pcall(b.setColor, color or 0x00FFFF)
-  pcall(b.setOpacity, 0.5)
+  pcall(b.setColor, color)
+  pcall(b.setOpacity, 0.55)
   b.setEnabled(true)
   boxes[#boxes + 1] = b
 end
@@ -63,83 +71,110 @@ local function dist(x, y, z)
   return math.sqrt(x * x + y * y + z * z)
 end
 
--- Background scanner: keeps the ore queue + HUD boxes updated
 local function scannerLoop()
   while running do
-    local px, py, pz = ov and ov.getEyePosition() or 0, 0, 0
+    local px, py, pz = 0, 0, 0
+    if ov then px, py, pz = ov.getEyePosition() end
+
     local blocks = geo.scanBlocks(SCAN_RADIUS)
     if blocks then
-      local found = {}
+      local inReach = {}
+      local nearest = nil
       for _, b in ipairs(blocks) do
         if b.name:find(TARGET, 1, true) then
           local d = dist(b.x, b.y, b.z)
-          if d <= MAX_REACH then
-            found[#found + 1] = { x = b.x, y = b.y, z = b.z, d = d }
+          if not nearest or d < nearest then nearest = d end
+          if d <= MINE_REACH then
+            inReach[#inReach + 1] = { x = b.x, y = b.y, z = b.z, d = d }
           end
         end
       end
-      table.sort(found, function(a, b) return a.d < b.d end)
-      queue = found
+
+      table.sort(inReach, function(a, b) return a.d < b.d end)
+      queue = inReach
 
       clearBoxes()
-      for i = 1, math.min(12, #found) do
-        local t = found[i]
-        drawBox(math.floor(px) + t.x, math.floor(py) + t.y, math.floor(pz) + t.z, 0x00FFFF)
+      for i = 1, math.min(10, #inReach) do
+        local t = inReach[i]
+        drawBox(math.floor(px) + t.x, math.floor(py) + t.y, math.floor(pz) + t.z, 0x00FF00)
       end
 
       term.clear()
       term.setCursorPos(1, 1)
-      print(("5-Hand AutoMiner | %s"):format(TARGET))
-      print(("Hands: %d | Tunnel: %s"):format(handCount, DIR or "OFF"))
-      print(("Queued ores: %d | Fuel: %d"):format(#found, geo.getFuelLevel()))
+      print(("4 Miners + 1 Killer | %s"):format(TARGET))
+      print(("Reach: %.1f | In reach: %d | Nearest: %s"):format(
+        MINE_REACH, #inReach, nearest and ("%.1fm"):format(nearest) or "none"
+      ))
+      print("Status: " .. status)
     end
     sleep(0.35)
   end
 end
 
--- Worker for an ore-mining hand
-local function oreWorker(id)
+local function minerWorker(id)
   local h = hands[id]
   while running do
     local t = table.remove(queue, 1)
     if t then
-      h.setPos({ x = t.x, y = t.y, z = t.z })
-      pcall(h.dig)
-      pcall(h.suck)
-      -- Keep pickaxe stocked if it broke
       if not h.getItem() then
         pcall(h.importItem, { name = PICK })
       end
-    else
-      -- Tuck hand near shoulder when idle
+
+      local moved, mErr = h.setPos({ x = t.x, y = t.y, z = t.z })
+      if moved then
+        local dug, dErr = h.dig()
+        local sucked = h.suck()
+        if dug then
+          status = ("H%d dug %.1fm | looted: %s"):format(id, t.d, tostring(sucked or 0))
+        else
+          status = ("H%d dig fail: %s"):format(id, tostring(dErr))
+        end
+      else
+        status = ("H%d move fail: %s"):format(id, tostring(mErr))
+      end
+
       h.setPos({ x = 0, y = 0.5, z = 0 })
-      sleep(0.2)
+    else
+      sleep(0.15)
     end
   end
 end
 
--- Worker for Hand 5 when tunneling
-local function tunnelWorker(id)
+-- Hand 5 sweeps a 2.5-block ring around you and attacks mobs
+local SWEEP_POINTS = {
+  { 2.5, 0, 0 },
+  { 1.8, 0, 1.8 },
+  { 0, 0, 2.5 },
+  { -1.8, 0, 1.8 },
+  { -2.5, 0, 0 },
+  { -1.8, 0, -1.8 },
+  { 0, 0, -2.5 },
+  { 1.8, 0, -1.8 },
+}
+
+local function killerWorker(id)
   local h = hands[id]
-  local dv = DIRS[DIR]
+  local idx = 1
   while running do
-    for step = 1, 3 do
-      for _, dy in ipairs({ 0, -1 }) do
-        h.setPos({ x = dv[1] * step, y = dy, z = dv[3] * step })
-        pcall(h.dig)
-        pcall(h.suck)
-      end
+    if not h.getItem() then
+      pcall(h.importItem, { name = SWORD })
     end
-    sleep(0.15)
+
+    local p = SWEEP_POINTS[idx]
+    idx = (idx % #SWEEP_POINTS) + 1
+
+    h.setPos({ x = p[1], y = p[2], z = p[3] })
+    pcall(h.attack, { ground = true })
+    sleep(0.65) -- roughly matches sword attack cooldown
   end
 end
 
 local tasks = { scannerLoop }
 for i = 1, handCount do
-  if DIR and DIRS[DIR] and i == handCount then
-    tasks[#tasks + 1] = function() tunnelWorker(i) end
+  if i == KILLER_ID then
+    tasks[#tasks + 1] = function() killerWorker(i) end
   else
-    tasks[#tasks + 1] = function() oreWorker(i) end
+    tasks[#tasks + 1] = function() minerWorker(i) end
   end
 end
 
